@@ -1,0 +1,92 @@
+"""App-owned monitor. Only the parent process controls the API over stdin."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from api import API
+from monitor import Monitor, aggregate, Problem
+from sampler import Processes
+
+
+def main():
+    os.umask(0o077)
+    folder = Path.home() / 'Library/Application Support/WriteWatch'
+    folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    guard = (folder/'monitor.lock').open('a')
+    fcntl.flock(guard,fcntl.LOCK_EX | fcntl.LOCK_NB)
+    (folder/'api.header').unlink(missing_ok=True)
+    reader, m = Processes(), Monitor(folder)
+    reader.sample()
+    m.process_count = len(reader.previous)
+    stop = threading.Event()
+    server = None
+
+    def report(alerts=(), error=None):
+        with m.lock:
+            rows = m.recent(30)
+            current = aggregate(rows+[(0,m.live)])
+            print(json.dumps(dict(enabled=server is not None, count=m.process_count,
+                    minutes=len(rows), top=current[:6], total=sum(a['bytes'] for a in current),
+                    recent=list(m.alerts)[-5:][::-1], alerts=alerts, error=error,
+                    rule=m.rules[''], overrides=len(m.rules)-1, revision=m.revision,
+                    undo=bool(m.undo))),flush=True)
+
+    def collect():
+        try:
+            start = time.time()
+            while not stop.wait(5):
+                delta = reader.sample()
+                now = time.time()
+                with m.lock:
+                    m.process_count = len(reader.previous)
+                    alerts = []
+                    if not 0 <= now-start < 73:
+                        start = now
+                        m.live.clear()
+                    else:
+                        m.live.update(delta)
+                        if now-start >= 60:
+                            alerts = m.record(int(now),m.live)
+                            start = now
+                    report(alerts)
+        except BaseException as exc:
+            print(str(exc),file=sys.stderr)
+            os._exit(1)
+
+    report()
+    worker = threading.Thread(target=collect,daemon=True)
+    worker.start()
+    try:
+        for line in sys.stdin:
+            command = line.strip()
+            try:
+                if command == 'on' and server is None:
+                    server = API(m,folder)
+                elif command == 'off' and server is not None:
+                    server.stop()
+                    server = None
+                elif command.startswith('undo '):
+                    with m.lock:
+                        m.change(dict(revision=int(command.split()[1])), 'undo')
+                elif command == 'quit':
+                    break
+                report()
+            except (OSError,Problem) as exc:
+                report(error=str(exc))
+    finally:
+        stop.set()
+        if server is not None:
+            server.stop()
+        worker.join()
+        with m.lock:
+            m.flush()
+            m.db.close()
+
+
+if __name__ == '__main__':
+    main()
