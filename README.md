@@ -14,6 +14,24 @@ The initial rule looks for at least 500 MB in the last 30 minutes with at least 
 
 WriteWatch uses the macOS per-process write counters for processes it can inspect. It counts deltas after the first observation, groups by the outer app name or executable name and avoids double counting reused PIDs. Short-lived processes, final writes before exit and protected processes can be missed. Identically named apps can merge. Counters can include external drives and buffered writes. They cannot assign physical SSD wear to an app, identify a URL or prove which file was written.
 
+## How often does WriteWatch write to disk?
+
+**During normal monitoring, WriteWatch saves history to SQLite after every five completed minutes.** It keeps the latest data in memory so you can see activity between saves.
+
+| When | What happens |
+| --- | --- |
+| About every 5 seconds | Read macOS process counters and update the running totals in memory. |
+| Each completed minute | Queue a summary in memory and check the alert rules. |
+| After five queued minutes | Save the batch in one SQLite transaction and prune history older than 24 hours. |
+| When an alert fires | Save pending history immediately and record the alert in a separate transaction. |
+| When you quit normally | Save any remaining completed minutes. |
+
+If the app stops unexpectedly, you can lose up to four completed minutes and the current partial minute.
+
+There are also writes outside the history schedule. Startup can create the database and lock file. Changing alert rules saves them immediately. macOS stores notification preferences separately. Enabling the REST API creates a temporary credential file, and disabling it removes the file.
+
+SQLite can write several database and journal pages per transaction. macOS and the SSD control when data reaches flash storage. The five-minute interval describes how often WriteWatch batches history. We haven’t measured its daily physical write volume.
+
 ## Connect an agent
 
 1. Choose **Enable REST API**. The icon gains an API label. The API starts off on every launch and has no remote enable action.
@@ -55,4 +73,4 @@ Omit `app` to change the defaults. An app override starts as an independent copy
 
 ## Local data
 
-The monitor stores app and process names, minute totals, the latest 200 alerts and rule revisions in `~/Library/Application Support/WriteWatch/history.sqlite`. It batches five completed minutes per save and flushes on alerts or clean shutdown. An unexpected exit can lose up to four completed minutes. Older samples are pruned on subsequent writes. No command lines, file paths or browsing data are collected in the history. Quit the app to stop sampling.
+The monitor stores app and process names, minute totals, the latest 200 alerts and rule revisions in `~/Library/Application Support/WriteWatch/history.sqlite`. No command lines, file paths or browsing data are collected in the history. Quit the app to stop sampling.
