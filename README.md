@@ -1,10 +1,12 @@
+<img src="Assets/WriteWatch.png" width="96" alt="WriteWatch app icon">
+
 # WriteWatch
 
 WriteWatch is a macOS menu bar app for finding apps that write continuously to disk. It combines helpers under each app, retains 24 hours of minute totals and exposes a local REST interface for tools that can run on this Mac. It makes no calls to AI providers.
 
 ## Start
 
-Open `build/WriteWatch.app` or run `make run`. Look for the drive icon in the menu bar. Open it to view the six busiest apps over the last 30 minutes. Hover over one to see its busiest processes. The bell badge marks new alerts. Enable **Show Notification Banners** for macOS notifications.
+Open `build/WriteWatch.app` or run `make run`. Click the W-shaped waveform in the menu bar to view the six busiest apps over the last 30 minutes. Hover over one to see its busiest processes. The bell badge marks new alerts. Enable **Show Notification Banners** for macOS notifications.
 
 This development build uses Swift, AppKit and a Python 3.9+ worker, packaged together and signed locally. It needs Apple’s developer tools providing Swift and `/usr/bin/python3`. Build with `make`, run the tests with `make test`, or run `make check` to also verify the signature and test the packaged service. The latter briefly binds 127.0.0.1 port 8765 using a temporary home directory. Quit a running instance before rebuilding.
 

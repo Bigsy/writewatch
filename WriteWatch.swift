@@ -27,6 +27,25 @@ func volume(_ n: Int) -> String {
 
 final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    // A template lets AppKit tint the waveform for the current menu bar.
+    private let waveform: NSImage = {
+        let icon = NSImage(size: NSSize(width: 20, height: 18), flipped: false) { _ in
+            let path = NSBezierPath()
+            path.lineWidth = 2
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            path.move(to: NSPoint(x: 1, y: 14))
+            for point in [(4, 14), (7, 4), (10, 13), (13, 4), (16, 14), (19, 14)] {
+                path.line(to: NSPoint(x: point.0, y: point.1))
+            }
+            NSColor.black.setStroke()
+            path.stroke()
+            return true
+        }
+        icon.isTemplate = true
+        icon.accessibilityDescription = "WriteWatch"
+        return icon
+    }()
     let menu = NSMenu()
     let process = Process()
     let input = Pipe(), output = Pipe()
@@ -93,9 +112,13 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func updateIcon() {
-        let symbol = stopped ? "exclamationmark.triangle" : (unseen ? "bell.badge.fill" : "internaldrive")
         let button = status.button
-        button?.image = NSImage(systemSymbolName:symbol,accessibilityDescription:"WriteWatch")
+        if stopped || unseen {
+            let symbol = stopped ? "exclamationmark.triangle" : "bell.badge.fill"
+            button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "WriteWatch")
+        } else {
+            button?.image = waveform
+        }
         button?.imagePosition = .imageLeading
         button?.title = stopped ? " !" : (state?.enabled == true ? " API" : "")
         button?.toolTip = stopped ? "WriteWatch stopped" : "WriteWatch  ·  \(volume(state?.total ?? 0)) written"
