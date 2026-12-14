@@ -6,9 +6,26 @@ WriteWatch is a macOS menu bar app for finding apps that write continuously to d
 
 ## Start
 
-Open `build/WriteWatch.app` or run `make run`. Click the W-shaped waveform in the menu bar to view the six busiest apps over the last 30 minutes. Hover over one to see its busiest processes. The bell badge marks new alerts. Enable **Show Notification Banners** for macOS notifications.
+WriteWatch uses Swift, AppKit and a Python 3.9+ worker. Install Apple’s developer tools for Swift and `/usr/bin/python3`. From the project directory, run
 
-This development build uses Swift, AppKit and a Python 3.9+ worker, packaged together and signed locally. It needs Apple’s developer tools providing Swift and `/usr/bin/python3`. Build with `make`, run the tests with `make test`, or run `make check` to also verify the signature and test the packaged service. The latter briefly binds 127.0.0.1 port 8765 using a temporary home directory. Quit a running instance before rebuilding.
+```sh
+make install
+make launch
+```
+
+`make install` builds the app, verifies the staged copy and installs it in `/Applications`. To update, quit WriteWatch from the menu bar and repeat both commands. Installation leaves your settings and history in place. To install for your account only, use `make install INSTALL_DIR="$HOME/Applications"` and pass the same override to `make launch`.
+
+Click the W-shaped waveform in the menu bar to view the six busiest apps over the last 30 minutes. Hover over one to see its busiest processes. The bell badge marks new alerts. Enable **Show Notification Banners** for macOS notifications.
+
+### Development
+
+| Command | What it does |
+| --- | --- |
+| `make build` or `make` | Build and locally sign `build/WriteWatch.app`. |
+| `make run` | Build and open the development copy. Quit any running copy first. |
+| `make test` | Run the unit tests. |
+| `make check` | Build, test, verify signing and exercise the packaged service in a temporary home directory. This briefly uses port 8765 on localhost. |
+| `make help` | Show all commands and the configured install location. |
 
 ## What triggers an alert
 

@@ -1,11 +1,29 @@
 APP = build/WriteWatch.app
+INSTALL_DIR ?= /Applications
 BINARY = $(APP)/Contents/MacOS/WriteWatch
 PY = service.py api.py monitor.py sampler.py
 ICON = build/WriteWatch.icns
 ICONSET = build/WriteWatch.iconset
 
-.PHONY: all test run check
-all: $(BINARY)
+.PHONY: all build install launch test run check help
+all: build
+build: $(BINARY)
+
+install: build
+	/usr/bin/swift install.swift "$(APP)" "$(INSTALL_DIR)"
+
+launch:
+	open "$(INSTALL_DIR)/WriteWatch.app"
+
+help:
+	@printf '%s\n' \
+		'make build    Build and sign build/WriteWatch.app (default)' \
+		'make run      Build and open the development copy' \
+		'make install  Build and install or update $(INSTALL_DIR)/WriteWatch.app' \
+		'make launch   Open the installed copy' \
+		'make test     Run unit tests' \
+		'make check    Build, test, verify signing and run the service smoke test' \
+		'Override INSTALL_DIR to choose another Applications folder.'
 
 $(ICON): Assets/WriteWatch.png Makefile
 	@mkdir -p $(ICONSET)
