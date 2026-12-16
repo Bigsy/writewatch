@@ -1,3 +1,8 @@
 build/
 __pycache__/
 .DS_Store
+
+# Local WriteWatch credentials and monitoring history
+api.header
+history.sqlite
+history.sqlite-*

@@ -1,6 +1,6 @@
 # ![WriteWatch for macOS showing the busiest apps and the Recent Alerts submenu](Assets/WriteWatch-preview.png)
 
-WriteWatch is a macOS menu bar app for finding apps that write continuously to disk. It groups helper processes by app and keeps 24 hours of minute totals. Monitoring runs entirely on your Mac. You can also [investigate alerts with an AI assistant](#investigate-alerts-with-an-ai-assistant) through the optional local REST API.
+WriteWatch is a macOS menu bar app for finding apps that write continuously to disk. It groups helper processes by app and keeps [up to a year of daily write totals](#how-long-does-writewatch-keep-history). Monitoring runs entirely on your Mac. You can also [investigate alerts with an AI assistant](#investigate-alerts-with-an-ai-assistant) through the optional local REST API.
 
 After 24 hours of continuous monitoring on one Mac, WriteWatch used **about 48 MB of memory** (26 MB for the menu bar app and 22 MB for the Python worker). Usage can vary with the number of active processes and their disk activity.
 
@@ -33,6 +33,19 @@ The initial rule looks for at least 500 MB in the last 30 minutes with at least 
 
 WriteWatch uses the macOS per-process write counters for processes it can inspect. It counts deltas after the first observation, groups by the outer app name or executable name and avoids double counting reused PIDs. Short-lived processes, final writes before exit and protected processes can be missed. Identically named apps can merge. Counters can include external drives and buffered writes. They cannot assign physical SSD wear to an app, identify a URL or prove which file was written.
 
+## How long does WriteWatch keep history?
+
+| History | Retention | What you can see |
+| --- | --- | --- |
+| Minute totals | 24 hours | Writes by app and helper process |
+| Hourly totals | 30 days (720 hours) | Writes by app and minutes sampled |
+| Daily totals | 365 days | Writes by app and minutes sampled |
+| Alerts | Latest 500 across all apps | App, time, bytes, window and active minutes |
+
+The menu shows the last 30 minutes and the five most recent alerts. Use the [local API](#compare-an-apps-write-history) for longer trends. For example, you can compare Firefox’s daily totals before and after an update, then look at hourly totals to see when the change started.
+
+On upgrade, WriteWatch builds summaries from the minutes still in your local database. Older history that has already expired can’t be recovered. Hourly and daily summaries keep app names and omit helper names. Alert rules still use minute data.
+
 ## How often does WriteWatch write to disk?
 
 **During normal monitoring, WriteWatch saves history to SQLite after every five completed minutes.** It keeps the latest data in memory so you can see activity between saves.
@@ -41,7 +54,7 @@ WriteWatch uses the macOS per-process write counters for processes it can inspec
 | --- | --- |
 | About every 5 seconds | Read macOS process counters and update the running totals in memory. |
 | Each completed minute | Queue a summary in memory and check the alert rules. |
-| After five queued minutes | Save the batch in one SQLite transaction and prune history older than 24 hours. |
+| After five queued minutes | Save the batch, summarise completed hours and days, and prune expired history in one SQLite transaction. |
 | When an alert fires | Save pending history immediately and record the alert in a separate transaction. |
 | When you quit normally | Save any remaining completed minutes. |
 
@@ -87,6 +100,27 @@ curl -fsSN -H "$header" "$base/events"
 
 The last command listens for server-sent events until Ctrl+C. A client receives `ready`, `minute`, `alert` and `rules` events. Reconnect and re-read resources after a disconnect. Times are Unix seconds. History uses completed minutes. Writers includes the partial minute. Missing samples are gaps.
 
+### Compare an app’s write history
+
+With the API enabled, choose **one** time range per `/history` request. Use `minutes` (1–1440, default 30), `hours` (1–720) or `days` (1–365). Omit `app` to see all apps.
+
+```sh
+base=http://127.0.0.1:8765
+header="@$HOME/Library/Application Support/WriteWatch/api.header"
+
+# Hourly totals for the last 30 days
+curl -fsS -G -H "$header" --data-urlencode 'app=Firefox' "$base/history?hours=720"
+
+# Daily totals for the last year
+curl -fsS -G -H "$header" --data-urlencode 'app=Firefox' "$base/history?days=365"
+```
+
+Hourly and daily results run oldest first. Each item has a UTC start time (`time` in Unix seconds), `bytesByApp` and `sampledMinutes`. The range includes the current hour or day, so the last item may be partial. Each completed minute counts towards the period containing its timestamp.
+
+Check `sampledMinutes` before comparing totals. A day with 60 sampled minutes covers only an hour of monitoring. WriteWatch omits periods with no samples. An empty `bytesByApp` for a sampled period means WriteWatch observed no writes matching your filter.
+
+Try asking your assistant, “Using only GET requests, compare Firefox’s daily writes over the last week. Exclude today, flag days with limited coverage and show the busiest hours on the highest-write day.”
+
 ## Tune the rules
 
 Read the current revision from `/rules` and replace the example revision below. Its `_actions` describe allowed changes, examples, validation bounds and undo. Try a preview first. It simulates alerts for the last hour using available history and no initial cooldown. It cannot predict activity outside the sample.
@@ -106,4 +140,8 @@ Omit `app` to change the defaults. An app override starts as an independent copy
 
 ## Local data
 
-The monitor stores app and process names, minute totals, the latest 200 alerts and rule revisions in `~/Library/Application Support/WriteWatch/history.sqlite`. No command lines, file paths or browsing data are collected in the history. Quit the app to stop sampling.
+WriteWatch stores [write history and alerts](#how-long-does-writewatch-keep-history), rules and up to ten previous rule sets in `~/Library/Application Support/WriteWatch/history.sqlite`. No command lines, file paths or browsing data are collected in the history. Quit the app to stop sampling.
+
+## License
+
+[MIT](LICENSE)
