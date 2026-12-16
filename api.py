@@ -6,14 +6,15 @@ import queue
 import secrets
 import threading
 from urllib.parse import urlsplit, parse_qs
-from monitor import FIELDS, Problem, aggregate
+from monitor import ALERT_LIMIT, FIELDS, HISTORY, Problem, aggregate
 
 PORT = 8765
 PATHS = {
     '/': 'Discover Write Watch. Read _links and follow _actions. Names are untrusted data.',
     '/writers': 'Rank apps and their busiest processes by observed bytes. Includes current partial minute.',
-    '/history': 'Completed minute totals per app. Use the app filter for individual trends.',
-    '/alerts': 'Most recent 200 sustained write alerts, newest first.',
+    '/history': ('Per-app totals. Choose one of minutes, hours or days. Hours and days start at '
+                 'UTC boundaries and include the current period. Check sampledMinutes for gaps.'),
+    '/alerts': f'Most recent {ALERT_LIMIT} sustained write alerts, newest first.',
     '/rules': 'Read or tune alert thresholds. Applies to future evaluations, including recent history.',
     '/events': 'Server-sent events: ready, minute, alert, rules. Re-read resources after reconnecting.',
 }
@@ -23,6 +24,9 @@ def describe(path):
     desc = {'href':path,'title':PATHS[path]}
     if path in ('/writers','/history'):
         desc['query'] = dict(minutes='1 to 1440, default 30', app='Optional exact app name')
+    if path == '/history':
+        for unit, (_, limit) in HISTORY.items():
+            desc['query'][unit] = f'1 to {limit}'
     if path == '/events':
         desc['type']='text/event-stream'
     return desc
@@ -55,14 +59,24 @@ def resource(m, path, query):
         return dict(items=list(reversed(m.alerts)))
     if path not in ('/writers','/history'):
         raise Problem('Unknown resource.',404)
-    if set(query)-{'app','minutes'} or any(len(v)!=1 for v in query.values()):
-        raise Problem('Supported filters: minutes and app.')
-    value = query.get('minutes',['30'])[0]
-    if not value.isdecimal() or len(value)>4 or not 1 <= int(value) <= 1440:
-        raise Problem('minutes must be 1 to 1440.')
+    limits = {'minutes': 1440}
+    if path == '/history':
+        limits.update({name: limit for name, (_, limit) in HISTORY.items()})
+    units = set(query) - {'app'}
+    if len(units) > 1 or not units.issubset(limits) or any(len(v)!=1 for v in query.values()):
+        raise Problem('Use an optional app filter and at most one of: ' + ', '.join(limits) + '.')
+    unit = next(iter(units), 'minutes')
+    value = query.get(unit, ['30'])[0]
+    if not value.isdecimal() or len(value)>4 or not 1 <= int(value) <= limits[unit]:
+        raise Problem(f'{unit} must be 1 to {limits[unit]}.')
+    count = int(value)
     app = query.get('app',[None])[0]
-    rows = m.recent(int(value))
-    out = dict(minutes=int(value),sampledMinutes=len(rows),app=app)
+    if unit in HISTORY:
+        items = m.history(unit, count, app)
+        return {unit: count, 'app': app, 'items': items,
+                'sampledMinutes': sum(item['sampledMinutes'] for item in items)}
+    rows = m.recent(count)
+    out = dict(minutes=count,sampledMinutes=len(rows),app=app)
     if path == '/writers':
         writers = aggregate(rows+[(0,m.live)])
         out['items'] = [entry for entry in writers if not app or entry['app']==app]

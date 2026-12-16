@@ -1,5 +1,6 @@
 """One in-memory writer, shared by the menu and localhost API."""
 import collections
+import itertools
 import json
 import queue
 import sqlite3
@@ -17,6 +18,28 @@ FIELDS = {
     "cooldownMinutes": (COOLDOWN // 60, 1, 1440, "Minimum minutes between alerts per app"),
 }
 DEFAULT = {key: value[0] for key, value in FIELDS.items()}
+HOUR, DAY = 3600, 86400
+# Width in seconds and number of UTC periods, including the current one.
+HISTORY = {'hours': (HOUR, 30 * 24), 'days': (DAY, 365)}
+ALERT_LIMIT = 500
+
+
+def app_totals(changes):
+    totals = collections.Counter()
+    for (app, _), size in changes.items():
+        totals[app] += size
+    return totals
+
+
+def rollup(rows, width):
+    """Combine ordered observations, leaving unsampled periods absent."""
+    for start, group in itertools.groupby(rows, key=lambda row: row[0] // width * width):
+        totals = collections.Counter()
+        sampled = 0
+        for _, count, amounts in group:
+            sampled += count
+            totals.update(amounts)
+        yield start, sampled, totals
 
 
 def aggregate(rows):
@@ -40,10 +63,7 @@ def detect(rows, rules, last):
     for when, changes in reversed(rows[-240:]):
         if when > now or now - when >= 240 * 60:
             break
-        per_app = collections.Counter()
-        for (app, _), n in changes.items():
-            per_app[app] += n
-        for app, n in per_app.items():
+        for app, n in app_totals(changes).items():
             rule = rules.get(app, rules[''])
             if now - when < rule['windowMinutes'] * 60:
                 amounts[app].append(n)
@@ -71,25 +91,30 @@ class Monitor:
     def __init__(self, folder):
         self.lock = threading.RLock()
         self.listeners = set()
-        self.samples, self.pending = [], []
+        self.pending = []
         self.live = collections.Counter()
         self.process_count = 0
-        self.alerts = collections.deque(maxlen=200)
+        self.alerts = collections.deque(maxlen=ALERT_LIMIT)
         self.last = {}
         self.revision, self.rules, self.undo = 0, {'': DEFAULT.copy()}, []
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.db = sqlite3.connect(folder / 'history.sqlite', check_same_thread=False)
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS minutes (t INTEGER PRIMARY KEY, data TEXT);
+        CREATE TABLE IF NOT EXISTS summaries (
+            width INTEGER, t INTEGER, sampled INTEGER, data TEXT, PRIMARY KEY (width,t)
+        );
         CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT);
         CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY, data TEXT);
         """)
         stored = self.db.execute('SELECT data FROM settings WHERE id=1').fetchone()
         if stored:
             self.revision, self.rules, self.undo = json.loads(stored[0])
-        for t, raw in self.db.execute('SELECT t,data FROM minutes WHERE t>? ORDER BY t',
-                                      (int(time.time())-86400,)):
-            self.samples.append((t, {(a,p):v for a,p,v in json.loads(raw)}))
+        # Also backfill a pre-upgrade database and close periods spent offline.
+        now = int(time.time())
+        with self.db:
+            self._archive(now)
+        self.samples = list(self._minutes(now-DAY+1, now+1))
         for raw, in self.db.execute('SELECT data FROM alerts ORDER BY id'):
             item = json.loads(raw)
             self.last[item['app']] = item['time']
@@ -102,17 +127,80 @@ class Monitor:
             except queue.Full:
                 self.listeners.discard(listener)
 
+    def _minutes(self, start, end, pending=()):
+        rows = self.db.execute('SELECT t,data FROM minutes WHERE t>=? AND t<? ORDER BY t',
+                               (start, end))
+        for t, raw in itertools.chain(rows, ((t, raw) for t, raw in pending if start <= t < end)):
+            yield t, {(a,p): v for a,p,v in json.loads(raw)}
+
+    def _minute_totals(self, start, end, pending=()):
+        # A sleep longer than a day can evict unsummarised minutes from RAM.
+        for t, changes in self._minutes(start, end, pending):
+            yield t, 1, app_totals(changes)
+
+    def _stored(self, width, start, end):
+        rows = self.db.execute(
+            'SELECT t,sampled,data FROM summaries WHERE width=? AND t>=? AND t<? ORDER BY t',
+            (width, start, end))
+        for t, count, raw in rows:
+            yield t, count, json.loads(raw)
+
+    def _archive(self, now):
+        # Seal hours before days, then prune. Even a long sleep cannot discard
+        # the last partial hour before it has contributed to both resolutions.
+        for width in (HOUR, DAY):
+            end = now // width * width
+            last, = self.db.execute('SELECT max(t) FROM summaries WHERE width=?', (width,)).fetchone()
+            start = last + width if last is not None else 0
+            if start >= end:
+                continue
+            if width == HOUR:
+                source = self._minute_totals(start, end)
+            else:
+                source = self._stored(HOUR, start, end)
+            for t, count, totals in rollup(source, width):
+                self.db.execute('INSERT INTO summaries VALUES (?,?,?,?)',
+                                (width, t, count, json.dumps(totals)))
+        self.db.execute('DELETE FROM minutes WHERE t<=?', (now-DAY,))
+        for width, limit in HISTORY.values():
+            first = (now // width - limit + 1) * width
+            self.db.execute('DELETE FROM summaries WHERE width=? AND t<?', (width, first))
+
+    def _periods(self, width, start, end):
+        # The last save may predate a boundary. Fill the remaining interval
+        # from finer data, including completed minutes waiting for a batch.
+        for t, count, totals in self._stored(width, start, end):
+            yield t, count, totals
+            start = t + width
+        if start >= end:
+            return
+        if width == DAY:
+            source = self._periods(HOUR, start, end)
+        else:
+            source = self._minute_totals(start, end, self.pending)
+        yield from rollup(source, width)
+
+    def history(self, unit, count, app):
+        width, _ = HISTORY[unit]
+        end = (int(time.time()) // width + 1) * width
+        items = []
+        for t, sampled, totals in self._periods(width, end - count * width, end):
+            if app is not None:
+                totals = {app: totals[app]} if app in totals else {}
+            items.append(dict(time=t, sampledMinutes=sampled, bytesByApp=totals))
+        return items
+
     def flush(self):
         if not self.pending:
             return
         with self.db:
             self.db.executemany('INSERT OR REPLACE INTO minutes VALUES (?,?)', self.pending)
-            self.db.execute('DELETE FROM minutes WHERE t<=?', (self.pending[-1][0]-86400,))
+            self._archive(self.pending[-1][0])
         self.pending.clear()
 
     def record(self, when, changes):
         with self.lock:
-            self.samples = [(t,c) for t,c in self.samples if when-86400 < t < when]
+            self.samples = [(t,c) for t,c in self.samples if when-DAY < t < when]
             self.samples.append((when, changes))
             self.live = collections.Counter()
             self.pending.append((when,json.dumps([[a,p,b] for (a,p),b in changes.items()])))
@@ -125,7 +213,8 @@ class Monitor:
                         self.alerts.append(item)
                         self.db.execute('INSERT INTO alerts(data) VALUES(?)', (json.dumps(item),))
                         self.publish('alert', item)
-                    self.db.execute('DELETE FROM alerts WHERE id <= (SELECT max(id)-200 FROM alerts)')
+                    self.db.execute('DELETE FROM alerts WHERE id <= (SELECT max(id)-? FROM alerts)',
+                                    (ALERT_LIMIT,))
             self.publish('minute', dict(time=when, writers=aggregate(self.samples[-1:])[:5]))
             return alerts
 

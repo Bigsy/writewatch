@@ -5,9 +5,10 @@ import socket
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from api import API
-from monitor import Monitor, MB
+from monitor import DAY, HOUR, Monitor, MB
 
 
 class Tests(unittest.TestCase):
@@ -79,6 +80,116 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(self.request('/history?minutes=10')['items']),10)
         self.request('/history?minutes=0',status=400)
         self.request('/writers?minutes=1441',status=400)
+
+    def test_history_discovery_and_validation(self):
+        links = self.request('/')['_links']
+        query = links['history']['query']
+        self.assertIn('720', query['hours'])
+        self.assertIn('365', query['days'])
+        self.assertIn('500', links['alerts']['title'])
+        self.assertNotIn('hours', links['writers']['query'])
+        for filters in ('hours=0', 'hours=721', 'days=366', 'days=-1', 'days=',
+                        'hours=1.5', 'hours=1&hours=2', 'days=1&hours=2',
+                        'minutes=5&days=1', 'weeks=3'):
+            self.request('/history?' + filters, status=400)
+        self.request('/writers?days=1', status=400)
+        self.request('/history?hours=720', Authorization='', status=401)
+        self.assertEqual(self.request('/history')['minutes'], 30)
+
+    def test_history_across_midnight_and_pending_batch(self):
+        midnight = self.now // DAY * DAY
+        with patch('monitor.time.time', return_value=midnight + 180):
+            changes = {('Test App','one'):7, ('Test App','two'):3, ('Other','two'):4}
+            for offset in (-3*HOUR, -240, -180, -120, -60):
+                self.m.record(midnight + offset, changes)
+            self.m.record(midnight, {})
+            self.m.record(midnight + 60, changes)
+            self.m.live[('Test App','one')] = 999
+            self.assertEqual(len(self.m.pending), 2)
+            hours = self.request('/history?hours=4&app=Test%20App')
+            self.assertEqual(hours['sampledMinutes'], 7)
+            self.assertEqual(hours['items'], [
+                dict(time=midnight-3*HOUR, sampledMinutes=1, bytesByApp={'Test App':10}),
+                dict(time=midnight-HOUR, sampledMinutes=4, bytesByApp={'Test App':40}),
+                dict(time=midnight, sampledMinutes=2, bytesByApp={'Test App':10})])
+            days = self.request('/history?days=2')
+            self.assertEqual(days['items'], [
+                dict(time=midnight-DAY, sampledMinutes=5, bytesByApp={'Test App':50,'Other':20}),
+                dict(time=midnight, sampledMinutes=2, bytesByApp={'Test App':10,'Other':4})])
+            self.assertEqual(self.request('/history?days=1&app=Absent')['items'][0]['bytesByApp'], {})
+            self.assertEqual(len(self.m.pending), 2)
+            self.m.flush()
+            self.assertEqual(self.request('/history?days=2'), days)
+            self.assertEqual(self.request('/history?hours=4&app=Test%20App'), hours)
+            self.assertEqual(self.request('/history?minutes=5')['sampledMinutes'], 3)
+
+    def test_history_before_first_save_after_long_sleep(self):
+        today = self.now // DAY * DAY
+        with patch('monitor.time.time', return_value=today+60):
+            self.m.record(today-2*DAY, {('Test','Helper'):8})
+            self.m.flush()
+            self.m.record(today-2*DAY+60, {('Test','Helper'):3})
+            self.m.record(today+60, {('Test','Helper'):5})
+            self.assertEqual(len(self.m.samples), 1)
+            days = self.request('/history?days=3')
+            self.assertEqual(days['items'], [
+                dict(time=today-2*DAY, sampledMinutes=2, bytesByApp={'Test':11}),
+                dict(time=today, sampledMinutes=1, bytesByApp={'Test':5})])
+            self.m.flush()
+            self.assertEqual(self.request('/history?days=3'), days)
+
+    def test_history_upgrade_and_restart(self):
+        # Seed only the old minutes table, including the last partial day before a long gap.
+        today = self.now // DAY * DAY
+        times = [today-3*DAY, today-120, today-60, today]
+        data = json.dumps([['Test','Helper',5], ['Test','Main',11]])
+        with self.m.db:
+            self.m.db.executemany('INSERT INTO minutes VALUES (?,?)', [(t, data) for t in times])
+            self.m.db.execute('DROP TABLE summaries')
+        with patch('monitor.time.time', return_value=today+120):
+            for _ in range(2):
+                restored = Monitor(self.folder)
+                try:
+                    self.assertEqual(len(restored.samples), 3)
+                    days = restored.history('days', 365, None)
+                    self.assertEqual([d['sampledMinutes'] for d in days], [1,2,1])
+                    self.assertEqual([d['bytesByApp'] for d in days],
+                                     [{'Test':16}, {'Test':32}, {'Test':16}])
+                    for raw, in restored.db.execute('SELECT data FROM summaries'):
+                        self.assertEqual(list(json.loads(raw)), ['Test'])
+                finally:
+                    restored.db.close()
+
+    def test_retention_boundaries_and_gaps(self):
+        today = self.now // DAY * DAY
+        with patch('monitor.time.time', return_value=today):
+            for age in (365*DAY, 364*DAY, 720*HOUR, 719*HOUR, DAY, DAY-60, 0):
+                self.m.record(today-age, {('Test','Helper'):1})
+            self.m.flush()
+            self.assertEqual(len(self.m.samples), 2)
+            self.assertEqual(self.m.db.execute('SELECT count(*) FROM minutes').fetchone()[0], 2)
+            self.assertEqual(self.request('/history?days=365')['sampledMinutes'], 6)
+            self.assertEqual(self.request('/history?hours=720')['sampledMinutes'], 4)
+            self.assertEqual(self.request('/history?hours=1')['sampledMinutes'], 1)
+            self.assertEqual(self.request('/history?days=1')['sampledMinutes'], 1)
+            stored = dict(self.m.db.execute('SELECT width,min(t) FROM summaries GROUP BY width'))
+            self.assertEqual(stored, {HOUR:today-719*HOUR, DAY:today-364*DAY})
+
+    def test_alert_limit_across_restart(self):
+        self.m.change({'revision':0, 'set':{'totalMB':1, 'activeMinutes':1,
+                                            'cooldownMinutes':1, 'windowMinutes':1}}, 'apply')
+        for i in range(501):
+            self.m.record(self.now-(500-i)*60, {('Test','Helper'):10*MB})
+        items = self.request('/alerts')['items']
+        self.assertEqual(len(items), 500)
+        self.assertEqual(items[0]['time'], self.now)
+        self.assertEqual(items[-1]['time'], self.now-499*60)
+        restored = Monitor(self.folder)
+        try:
+            self.assertEqual(restored.db.execute('SELECT count(*) FROM alerts').fetchone()[0], 500)
+            self.assertEqual(list(reversed(restored.alerts)), items)
+        finally:
+            restored.db.close()
 
     def test_rule_discovery_and_preview(self):
         for i in range(20):
