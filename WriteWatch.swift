@@ -82,14 +82,21 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var data = Data()
-            while let chunk = self?.output.fileHandleForReading.availableData, !chunk.isEmpty {
-                data.append(chunk)
-                while let end = data.firstIndex(of: 10) {
-                    if let snapshot = try? JSONDecoder().decode(State.self, from: data[..<end]) {
-                        DispatchQueue.main.async { self?.received(snapshot) }
+            // This queue task lives for the app's lifetime. Drain Foundation temporaries per read.
+            while true {
+                let didRead = autoreleasepool {
+                    guard let chunk = self?.output.fileHandleForReading.availableData,
+                          !chunk.isEmpty else { return false }
+                    data.append(chunk)
+                    while let end = data.firstIndex(of: 10) {
+                        if let snapshot = try? JSONDecoder().decode(State.self, from: data[..<end]) {
+                            DispatchQueue.main.async { self?.received(snapshot) }
+                        }
+                        data.removeSubrange(...end)
                     }
-                    data.removeSubrange(...end)
+                    return true
                 }
+                if !didRead { break }
             }
         }
     }
