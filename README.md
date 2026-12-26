@@ -6,7 +6,7 @@ After 24 hours of continuous monitoring on one Mac, WriteWatch used **about 48 M
 
 ## Start
 
-WriteWatch uses Swift, AppKit and a Python 3.9+ worker. Install Apple’s developer tools for Swift and `/usr/bin/python3`. From the project directory, run
+WriteWatch requires macOS 14 (Sonoma) or later and Python 3.9+. Install Apple’s developer tools for Swift and `/usr/bin/python3`. From the project directory, run
 
 ```sh
 make install
@@ -83,19 +83,19 @@ Start at `/` and follow its relative `_links`. Read `/alerts` for the alert time
 
 Rules may have changed since the alert. The timing can show whether writes continued after playback ended, but it can’t prove that the video caused them.
 
-For example, these commands inspect the last hour of Firefox activity and check the most recent minute.
+These commands inspect the last hour of Firefox activity and check the most recent minute. Like **Copy API Request**, they use `curl -q --noproxy '*'` to skip the default curl configuration and connect directly to WriteWatch.
 
 ```sh
 base=http://127.0.0.1:8765
 header="@$HOME/Library/Application Support/WriteWatch/api.header"
-curl -fsS -H "$header" "$base/"
-curl -fsS -H "$header" "$base/alerts"
-curl -fsS -G -H "$header" --data-urlencode 'app=Firefox' "$base/history?minutes=60"
-curl -fsS -G -H "$header" --data-urlencode 'app=Firefox' "$base/writers?minutes=1"
-curl -fsS -H "$header" "$base/rules"
+curl -q --noproxy '*' -fsS -H "$header" "$base/"
+curl -q --noproxy '*' -fsS -H "$header" "$base/alerts"
+curl -q --noproxy '*' -fsS -G -H "$header" --data-urlencode 'app=Firefox' "$base/history?minutes=60"
+curl -q --noproxy '*' -fsS -G -H "$header" --data-urlencode 'app=Firefox' "$base/writers?minutes=1"
+curl -q --noproxy '*' -fsS -H "$header" "$base/rules"
 
 # Optional live event stream
-curl -fsSN -H "$header" "$base/events"
+curl -q --noproxy '*' -fsSN -H "$header" "$base/events"
 ```
 
 The last command listens for server-sent events until Ctrl+C. A client receives `ready`, `minute`, `alert` and `rules` events. Reconnect and re-read resources after a disconnect. Times are Unix seconds. History uses completed minutes. Writers includes the partial minute. Missing samples are gaps.
@@ -109,10 +109,10 @@ base=http://127.0.0.1:8765
 header="@$HOME/Library/Application Support/WriteWatch/api.header"
 
 # Hourly totals for the last 30 days
-curl -fsS -G -H "$header" --data-urlencode 'app=Firefox' "$base/history?hours=720"
+curl -q --noproxy '*' -fsS -G -H "$header" --data-urlencode 'app=Firefox' "$base/history?hours=720"
 
 # Daily totals for the last year
-curl -fsS -G -H "$header" --data-urlencode 'app=Firefox' "$base/history?days=365"
+curl -q --noproxy '*' -fsS -G -H "$header" --data-urlencode 'app=Firefox' "$base/history?days=365"
 ```
 
 Hourly and daily results run oldest first. Each item has a UTC start time (`time` in Unix seconds), `bytesByApp` and `sampledMinutes`. The range includes the current hour or day, so the last item may be partial. Each completed minute counts towards the period containing its timestamp.
@@ -127,13 +127,13 @@ Read the current revision from `/rules` and replace the example revision below. 
 
 ```sh
 proposal='{"revision":0,"app":"Google Chrome Beta","set":{"totalMB":300,"activeMinutes":15}}'
-curl -fsS -H "$header" -H 'Content-Type: application/json' -d "$proposal" "$base/rules/preview"
+curl -q --noproxy '*' -fsS -H "$header" -H 'Content-Type: application/json' -d "$proposal" "$base/rules/preview"
 ```
 
 To apply the same proposal use the returned apply action.
 
 ```sh
-curl -fsS -H "$header" -H 'Content-Type: application/json' -X PATCH -d "$proposal" "$base/rules"
+curl -q --noproxy '*' -fsS -H "$header" -H 'Content-Type: application/json' -X PATCH -d "$proposal" "$base/rules"
 ```
 
 Omit `app` to change the defaults. An app override starts as an independent copy. Send `"set":null` to remove that override or to reset global defaults when no app is named. A stale revision returns 409. Read the current state and reassess before retrying. The menu has **Undo Last Rule Change**. The API also provides `POST /rules/undo` with the current revision. Up to ten changes can be undone. Saved settings apply to the next completed minute and persist after shutdown.

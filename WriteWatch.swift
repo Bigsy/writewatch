@@ -205,7 +205,7 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func copyRequest() {
         let board = NSPasteboard.general
         board.clearContents()
-        board.setString(#"curl -sS -H "@$HOME/Library/Application Support/WriteWatch/api.header" http://127.0.0.1:8765/"#,forType:.string)
+        board.setString(#"curl -q --noproxy '*' -sS -H "@$HOME/Library/Application Support/WriteWatch/api.header" http://127.0.0.1:8765/"#,forType:.string)
     }
     @objc func toggleBanners() {
         if notifications { defaults.set(false,forKey:"banners"); return }

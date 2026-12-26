@@ -1,6 +1,7 @@
 APP = build/WriteWatch.app
 INSTALL_DIR ?= /Applications
 BINARY = $(APP)/Contents/MacOS/WriteWatch
+MACOS_MIN = $(shell /usr/bin/plutil -extract LSMinimumSystemVersion raw Info.plist)
 PY = service.py api.py monitor.py sampler.py
 ICON = build/WriteWatch.icns
 ICONSET = build/WriteWatch.iconset
@@ -38,7 +39,7 @@ $(BINARY): WriteWatch.swift $(PY) $(ICON) Info.plist Makefile
 	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp Info.plist $(APP)/Contents/
 	cp $(PY) $(ICON) $(APP)/Contents/Resources/
-	swiftc -swift-version 5 -O WriteWatch.swift -o $@
+	swiftc -target $(shell uname -m)-apple-macosx$(MACOS_MIN) -swift-version 5 -O WriteWatch.swift -o $@
 	codesign -f -s - $(APP)
 
 test:
