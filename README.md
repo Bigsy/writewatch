@@ -15,7 +15,7 @@ make launch
 
 `make install` builds the app, verifies the staged copy and installs it in `/Applications`. To update, quit WriteWatch from the menu bar and repeat both commands. Installation leaves your settings and history in place. To install for your account only, use `make install INSTALL_DIR="$HOME/Applications"` and pass the same override to `make launch`.
 
-Click the W-shaped waveform in the menu bar to view the six busiest apps over the last 30 minutes. Hover over one to see its busiest processes. The bell badge marks new alerts. Enable **Show Notification Banners** for macOS notifications.
+Click the W-shaped waveform in the menu bar to view the six busiest apps over the last 30 minutes. Hover over one to see its busiest processes. A bell marks new alerts. A small dot above the waveform or bell means the REST API is enabled. Enable **Show Notification Banners** for macOS notifications.
 
 To start monitoring when you sign in, choose **Launch at Login** in the installed app. If macOS needs your approval, choose **Approve Launch at Login…** to open System Settings. Uncheck **Launch at Login** to stop automatic startup. WriteWatch never enables the REST API at login.
 

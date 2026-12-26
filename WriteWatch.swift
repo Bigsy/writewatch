@@ -45,25 +45,40 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindo
     }
 
     let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    // A template lets AppKit tint the waveform for the current menu bar.
-    private let waveform: NSImage = {
-        let icon = NSImage(size: NSSize(width: 20, height: 18), flipped: false) { _ in
-            let path = NSBezierPath()
-            path.lineWidth = 2
-            path.lineCapStyle = .round
-            path.lineJoinStyle = .round
-            path.move(to: NSPoint(x: 1, y: 14))
-            for point in [(4, 14), (7, 4), (10, 13), (13, 4), (16, 14), (19, 14)] {
-                path.line(to: NSPoint(x: point.0, y: point.1))
+    // Keep the same template footprint when the API or alert state changes.
+    private static func menuIcon(_ symbol: String? = nil, api: Bool = false) -> NSImage {
+        let glyph = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+        let icon = NSImage(size: NSSize(width: 16, height: 18), flipped: false) { rect in
+            if let glyph {
+                let scale = 14 / max(glyph.size.width, glyph.size.height)
+                let w = glyph.size.width * scale, h = glyph.size.height * scale
+                glyph.draw(in: NSRect(x: rect.midX - w/2, y: rect.midY - h/2, width: w, height: h))
+            } else {
+                let path = NSBezierPath()
+                path.lineWidth = 1.5
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                path.move(to: NSPoint(x: 1, y: 12.5))
+                for point in [(2.75, 12.5), (5.25, 5), (8, 11.5), (10.75, 5), (13.25, 12.5), (15, 12.5)] {
+                    path.line(to: NSPoint(x: point.0, y: point.1))
+                }
+                NSColor.black.setStroke()
+                path.stroke()
             }
-            NSColor.black.setStroke()
-            path.stroke()
+            if api {
+                NSColor.black.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 12.5, y: 14.5, width: 3, height: 3)).fill()
+            }
             return true
         }
         icon.isTemplate = true
-        icon.accessibilityDescription = "WriteWatch"
         return icon
-    }()
+    }
+    private let waveform = menuIcon()
+    private let waveformAPI = menuIcon(api: true)
+    private let bell = menuIcon("bell.fill")
+    private let bellAPI = menuIcon("bell.fill", api: true)
+    private let warning = menuIcon("exclamationmark.triangle")
     let menu = NSMenu()
     let process = Process()
     let input = Pipe(), output = Pipe()
@@ -147,16 +162,16 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindo
     }
 
     func updateIcon() {
-        let button = status.button
-        if stopped || unseen {
-            let symbol = stopped ? "exclamationmark.triangle" : "bell.badge.fill"
-            button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "WriteWatch")
-        } else {
-            button?.image = waveform
-        }
-        button?.imagePosition = .imageLeading
-        button?.title = stopped ? " !" : (state?.enabled == true ? " API" : "")
-        button?.toolTip = stopped ? "WriteWatch stopped" : "WriteWatch  ·  \(volume(state?.total ?? 0)) written"
+        guard let button = status.button else { return }
+        let api = !stopped && state?.enabled == true
+        let image = unseen ? (api ? bellAPI : bell) : (api ? waveformAPI : waveform)
+        button.image = stopped ? warning : image
+        button.imagePosition = .imageOnly
+        var label = stopped ? "WriteWatch stopped" : "WriteWatch"
+        if !stopped && unseen { label += " · New alerts" }
+        if api { label += " · REST API enabled" }
+        button.setAccessibilityLabel(label)
+        button.toolTip = stopped ? label : "\(label) · \(volume(state?.total ?? 0)) written"
     }
 
     @discardableResult
