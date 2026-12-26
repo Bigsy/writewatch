@@ -40,8 +40,22 @@ def test_service(home):
         focused = receive('history ' + json.dumps(name))
         assert focused['history']['app'] == name
         assert not focused['enabled'] and not header.exists()
+
+        def settings(action, **body):
+            request = dict(id='smoke', action=action, body=body)
+            response = receive('settings ' + json.dumps(request))
+            assert not response['enabled'] and not header.exists()
+            assert response['settings']['id'] == 'smoke'
+            return response['settings']
+
+        rules = settings('read')['config']
+        change = dict(revision=rules['revision'], app='Example', set=dict(totalMB=42))
+        assert settings('preview', **change)['preview']['sampledMinutes'] == 0
+        updated = settings('apply', **change)['config']
+        assert updated['overrides']['Example']['totalMB'] == 42
+        assert settings('undo', revision=updated['revision'])['config']['overrides'] == {}
         periodic = receive()
-        assert not periodic['enabled'] and 'history' not in periodic
+        assert not periodic['enabled'] and 'history' not in periodic and 'settings' not in periodic
         assert receive('on')['enabled']
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         req = urllib.request.Request(f'http://127.0.0.1:{PORT}/')

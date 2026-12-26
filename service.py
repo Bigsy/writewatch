@@ -10,8 +10,45 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from api import API
-from monitor import Monitor, aggregate, Problem
+from monitor import FIELDS, HISTORY, Monitor, aggregate, Problem
 from sampler import Processes
+
+
+def settings_reply(m, payload):
+    """Answer only the requesting window. Use the same rule operations as the API."""
+    reply = {}
+    try:
+        request = json.loads(payload)
+        if type(request) is not dict or not isinstance(request.get('id'), str):
+            raise Problem('Invalid settings request.')
+        reply['id'] = request['id']
+        action = request.get('action')
+        body = request.get('body', {})
+        if action not in ('read', 'preview', 'apply', 'undo') or type(body) is not dict:
+            raise Problem('Invalid settings action.')
+        with m.lock:
+            if action == 'read':
+                config = m.config()
+                apps = {app for app, _ in m.live}
+                for row in m.history('days', HISTORY['days'][1], None):
+                    apps.update(row['bytesByApp'])
+                reply['apps'] = sorted(apps, key=str.casefold)
+                reply['bounds'] = {k: [lo, hi] for k, (_, lo, hi, _) in FIELDS.items()}
+            else:
+                config = m.change(body, action)
+            if action == 'preview':
+                reply['preview'] = dict(sampledMinutes=config['sampledMinutes'],
+                                        current=len(config['currentAlerts']),
+                                        proposed=len(config['proposedAlerts']))
+            else:
+                reply['config'] = {k: v for k, v in config.items() if k != 'previous'}
+    except Problem as exc:
+        reply['error'] = str(exc)
+    except (ValueError, RecursionError):
+        reply['error'] = 'Invalid settings data.'
+    except sqlite3.Error:
+        reply['error'] = 'Could not access saved rules. Reload and try again.'
+    return reply
 
 
 def main():
@@ -27,7 +64,7 @@ def main():
     stop = threading.Event()
     server = None
 
-    def report(alerts=(), error=None, history=False, app=None):
+    def report(alerts=(), error=None, history=False, app=None, settings=None):
         with m.lock:
             rows = m.recent(30)
             current = aggregate(rows+[(0,m.live)])
@@ -36,6 +73,8 @@ def main():
                     recent=list(m.alerts)[-5:][::-1], alerts=alerts, error=error,
                     rule=m.rules[''], overrides=len(m.rules)-1, revision=m.revision,
                     undo=bool(m.undo), unusual=m.unusual())
+            if settings is not None:
+                state['settings'] = settings
             if history:
                 try:
                     state['history'] = m.daily_history(app)
@@ -82,7 +121,9 @@ def main():
                         m.change(dict(revision=int(command.split()[1])), 'undo')
                 elif command == 'quit':
                     break
-                if command.startswith('history '):
+                if command.startswith('settings '):
+                    report(settings=settings_reply(m, command[9:]))
+                elif command.startswith('history '):
                     try:
                         app = json.loads(command[8:])
                         if not isinstance(app, str):

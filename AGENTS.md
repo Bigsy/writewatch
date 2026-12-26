@@ -6,6 +6,7 @@ WriteWatch is a macOS menu bar utility for spotting sustained disk writes. It ru
 
 - `WriteWatch.swift` owns the AppKit menu, notifications and worker lifetime. Match Swift's decoded state to the JSON emitted by `service.py`. The worker reads commands from stdin and writes one JSON object per line to stdout. Send diagnostics to stderr.
 - `History.swift` displays daily and monthly summaries in Swift Charts. Request history through the worker on open, app selection or refresh. Encode app names as JSON strings on a single command line. Keep the window independent of the REST API.
+- `Settings.swift` edits rules through the worker's `settings` command. Keep drafts local until Save, use the loaded revision and send previews, changes and undo through `Monitor.change`.
 - `sampler.py` reads macOS process counters through libproc. Keep the first reading as a baseline and key deltas by PID and process start time. Group helpers under their outer app. These are logical write counts across volumes. They cannot establish physical SSD wear or identify files.
 - `service.py` owns sampling, the single-instance lock and the API lifecycle. `monitor.py` owns aggregation, SQLite history, rule evaluation, preview and undo. Use the monitor lock for shared state.
 - `api.py` serves JSON and server-sent events. Keep the root `_links`, rule `_actions`, validation, tests and README examples consistent when changing the API.

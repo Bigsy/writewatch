@@ -304,15 +304,22 @@ private struct HistoryView: View {
     }
 }
 
-private struct AppPicker: View {
+struct AppPicker: View {
     let apps: [String]
+    var overrides: Set<String>? = nil
     let choose: (String?) -> Void
     @State private var query = ""
 
     var body: some View {
         VStack(alignment: .leading) {
             TextField("Find an app", text: $query)
-            Button("All apps") { choose(nil) }
+            Button(overrides == nil ? "All apps" : "Default rule") { choose(nil) }
+            if overrides != nil, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !apps.contains(query) {
+                Button { choose(query) } label: {
+                    Text("Use “\(query)”").lineLimit(1).truncationMode(.middle)
+                }
+            }
             Divider()
             let results = apps.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
             ScrollView {
@@ -320,9 +327,15 @@ private struct AppPicker: View {
                     if results.isEmpty { Text("No matching apps").foregroundStyle(.secondary) }
                     ForEach(results.indices, id: \.self) { index in
                         Button { choose(results[index]) } label: {
-                            Text(verbatim: results[index]).lineLimit(1).truncationMode(.middle)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 5).contentShape(Rectangle())
+                            HStack {
+                                Text(verbatim: results[index]).lineLimit(1).truncationMode(.middle)
+                                if overrides?.contains(results[index]) == true {
+                                    Spacer()
+                                    Text("Override").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 5).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }

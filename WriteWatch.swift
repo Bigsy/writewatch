@@ -27,6 +27,7 @@ struct MonitorState: Decodable {
     let error: String?
     let history: HistorySnapshot?
     let historyError: String?
+    let settings: SettingsReply?
 }
 
 func volume(_ n: Int) -> String {
@@ -69,6 +70,7 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindo
     let defaults = UserDefaults.standard
     var state: MonitorState?
     var historyWindow: HistoryWindow?
+    var settingsWindow: SettingsWindow?
     var stopped = false
     var unseen = false
     var busy = false
@@ -90,6 +92,7 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindo
             DispatchQueue.main.async {
                 self?.stopped = true
                 self?.historyWindow?.model.error = "Monitor stopped. Quit and reopen WriteWatch."
+                self?.settingsWindow?.editor.monitorStopped()
                 self?.updateIcon()
             }
         }
@@ -122,6 +125,7 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindo
 
     func received(_ next: MonitorState) {
         state = next
+        settingsWindow?.editor.receive(next.settings, revision: next.revision)
         if let history = next.history {
             historyWindow?.model.snapshot = history
         } else if let error = next.historyError {
@@ -216,6 +220,7 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindo
         let r = s.rule
         row("\(r["totalMB"]!) MB in \(r["windowMinutes"]!) min   ·   \(r["activeMinutes"]!) active min")
         row("Active at \(r["activeMB"]!) MB/min   ·   \(s.overrides) app overrides")
+        row("Alert Settings…", #selector(showSettings), symbol: "slider.horizontal.3").keyEquivalent = ","
         if !s.recent.isEmpty {
             let history = NSMenu()
             for a in s.recent {
@@ -278,8 +283,26 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindo
         if let error { historyWindow?.model.error = error }
     }
 
+    @objc func showSettings() {
+        if settingsWindow == nil {
+            let window = SettingsWindow { [weak self] command in
+                guard let self, self.process.isRunning else { return "Monitor stopped." }
+                self.send(command)
+                return self.error
+            }
+            window.delegate = self
+            settingsWindow = window
+            window.editor.request(.read)
+        }
+        settingsWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
     func windowWillClose(_ notification: Notification) {
-        historyWindow = nil
+        if let window = notification.object as? NSWindow {
+            if window === historyWindow { historyWindow = nil }
+            if window === settingsWindow { settingsWindow = nil }
+        }
     }
 
     func send(_ command: String) {

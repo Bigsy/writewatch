@@ -39,6 +39,8 @@ After 60 sampled minutes today, WriteWatch flags an app if it has written **at l
 
 ### Development
 
+The [macOS checks workflow](.github/workflows/check.yml) runs `make check` on pushes and pull requests. You can also run it manually from GitHub Actions.
+
 | Command | What it does |
 | --- | --- |
 | `make build` or `make` | Build and locally sign `build/WriteWatch.app`. |
@@ -142,6 +144,18 @@ Check `sampledMinutes` before comparing totals. A day with 60 sampled minutes co
 Try asking your assistant, “Using only GET requests, compare Firefox’s daily writes over the last week. Exclude today, flag days with limited coverage and show the busiest hours on the highest-write day.”
 
 ## Tune the rules
+
+### From the menu
+
+Choose **Alert Settings…** to edit the rolling window, total writes, minimum active minutes, writes per active minute and time between alerts. The REST API can stay off.
+
+1. Edit **Default rule** or click its name to find an app. You can also type an exact app name to create a rule before WriteWatch sees it. An override starts as an independent copy of the defaults.
+2. Choose **Preview** to compare alert counts over the last hour of sampled data. Both simulations start with no cooldown in effect. Preview leaves the live rules unchanged.
+3. Choose **Save** to apply the change from the next completed minute. Choose **Discard Edits** to return to the saved values. If another client changes the rules, reload before editing again.
+
+**Restore Factory Values** and **Remove Override** both wait for **Save**. Removing an override makes that app follow the default rule again. **Undo Last Rule Change** immediately reverses the most recent saved change across all apps, including changes made through the API.
+
+### Through the API
 
 Read the current revision from `/rules` and replace the example revision below. Its `_actions` describe allowed changes, examples, validation bounds and undo. Try a preview first. It simulates alerts for the last hour using available history and no initial cooldown. It cannot predict activity outside the sample.
 

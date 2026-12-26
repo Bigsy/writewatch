@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from api import API
 from monitor import DAY, HOUR, Monitor, MB, typical_writes, unusual_writes
+from service import settings_reply
 
 
 class Tests(unittest.TestCase):
@@ -315,6 +316,48 @@ class Tests(unittest.TestCase):
         reverted = self.request(undo['href'],undo['method'],undo['example'])
         self.assertEqual(reverted['overrides'],{})
         self.assertEqual(reverted['revision'],2)
+
+    def test_menu_settings_preview_apply_reset_and_undo(self):
+        def settings(action, body=None):
+            request = dict(id='window', action=action, body=body or {})
+            result = settings_reply(self.m, json.dumps(request))
+            self.assertEqual(result['id'], 'window')
+            return result
+
+        name = 'Test "Browser"'
+        self.m.record(self.now, {(name, 'Helper'):10*MB})
+        self.m.live[('New app', 'Helper')] = 1
+        initial = settings('read')
+        self.assertEqual(initial['apps'], ['New app', name])
+        self.assertEqual(initial['bounds']['windowMinutes'], [1, 240])
+        self.assertNotIn('previous', initial['config'])
+        saved = self.m.db.total_changes
+        proposal = dict(revision=0, app=name, set=dict(totalMB=10, activeMinutes=1))
+        self.assertEqual(settings('preview', proposal)['preview'],
+                         dict(sampledMinutes=1, current=0, proposed=1))
+        self.assertEqual(self.m.db.total_changes, saved)
+        self.assertEqual(settings('read'), initial)
+        self.assertEqual(len(self.m.pending), 1)
+        self.assertIn('error', settings('apply', dict(revision=0, set=dict(activeMinutes=31))))
+        self.assertIn('error', settings('apply', dict(revision=0, set=dict(cooldownMinutes=0))))
+        self.assertIn('error', settings('unknown', proposal))
+        self.assertIn('error', settings_reply(self.m, 'invalid'))
+        applied = settings('apply', proposal)['config']
+        self.assertEqual(applied['overrides'][name]['totalMB'], 10)
+        self.assertEqual(self.request('/rules')['revision'], 1)
+        self.assertTrue(applied['canUndo'])
+        self.request('/rules', 'PATCH', dict(revision=1, set=dict(totalMB=800)))
+        self.assertIn('error', settings('apply', dict(revision=1, app=name, set=None)))
+        self.assertIn('error', settings('undo', dict(revision=1)))
+        self.assertEqual(settings('read')['config']['overrides'], applied['overrides'])
+        removed = settings('apply', dict(revision=2, app=name, set=None))['config']
+        self.assertEqual(removed['overrides'], {})
+        restored = settings('undo', dict(revision=3))['config']
+        self.assertEqual(restored['overrides'], applied['overrides'])
+        self.assertEqual(restored['defaults']['totalMB'], 800)
+        reset = settings('apply', dict(revision=4, set=None))['config']
+        self.assertEqual(reset['defaults'], reset['factory'])
+        self.assertEqual(reset['overrides'], applied['overrides'])
 
     def test_bounds_and_reset(self):
         for change in ({'totalMB':False},{'totalMB':0},{'activeMinutes':31},{'port':9000},{}):
