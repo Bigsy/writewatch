@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import threading
 import time
@@ -26,15 +27,21 @@ def main():
     stop = threading.Event()
     server = None
 
-    def report(alerts=(), error=None):
+    def report(alerts=(), error=None, history=False, app=None):
         with m.lock:
             rows = m.recent(30)
             current = aggregate(rows+[(0,m.live)])
-            print(json.dumps(dict(enabled=server is not None, count=m.process_count,
+            state = dict(enabled=server is not None, count=m.process_count,
                     minutes=len(rows), top=current[:6], total=sum(a['bytes'] for a in current),
                     recent=list(m.alerts)[-5:][::-1], alerts=alerts, error=error,
                     rule=m.rules[''], overrides=len(m.rules)-1, revision=m.revision,
-                    undo=bool(m.undo))),flush=True)
+                    undo=bool(m.undo), unusual=m.unusual())
+            if history:
+                try:
+                    state['history'] = m.daily_history(app)
+                except (sqlite3.Error, ValueError):
+                    state['historyError'] = 'Unable to read write history.'
+            print(json.dumps(state),flush=True)
 
     def collect():
         try:
@@ -75,7 +82,17 @@ def main():
                         m.change(dict(revision=int(command.split()[1])), 'undo')
                 elif command == 'quit':
                     break
-                report()
+                if command.startswith('history '):
+                    try:
+                        app = json.loads(command[8:])
+                        if not isinstance(app, str):
+                            raise ValueError
+                    except (ValueError, RecursionError):
+                        report(error='Expected a JSON app name.')
+                        continue
+                    report(history=True, app=app)
+                else:
+                    report(history=command == 'history')
             except (OSError,Problem) as exc:
                 report(error=str(exc))
     finally:

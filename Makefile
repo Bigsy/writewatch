@@ -35,11 +35,11 @@ $(ICON): Assets/WriteWatch.png Makefile
 	done
 	iconutil -c icns $(ICONSET) -o $@
 
-$(BINARY): WriteWatch.swift $(PY) $(ICON) Info.plist Makefile
+$(BINARY): WriteWatch.swift History.swift $(PY) $(ICON) Info.plist Makefile
 	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	cp Info.plist $(APP)/Contents/
 	cp $(PY) $(ICON) $(APP)/Contents/Resources/
-	swiftc -target $(shell uname -m)-apple-macosx$(MACOS_MIN) -swift-version 5 -O WriteWatch.swift -o $@
+	swiftc -target $(shell uname -m)-apple-macosx$(MACOS_MIN) -swift-version 5 -O WriteWatch.swift History.swift -o $@
 	codesign -f -s - $(APP)
 
 test:

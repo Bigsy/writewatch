@@ -5,6 +5,7 @@ WriteWatch is a macOS menu bar utility for spotting sustained disk writes. It ru
 ## Where changes belong
 
 - `WriteWatch.swift` owns the AppKit menu, notifications and worker lifetime. Match Swift's decoded state to the JSON emitted by `service.py`. The worker reads commands from stdin and writes one JSON object per line to stdout. Send diagnostics to stderr.
+- `History.swift` displays daily and monthly summaries in Swift Charts. Request history through the worker on open, app selection or refresh. Encode app names as JSON strings on a single command line. Keep the window independent of the REST API.
 - `sampler.py` reads macOS process counters through libproc. Keep the first reading as a baseline and key deltas by PID and process start time. Group helpers under their outer app. These are logical write counts across volumes. They cannot establish physical SSD wear or identify files.
 - `service.py` owns sampling, the single-instance lock and the API lifecycle. `monitor.py` owns aggregation, SQLite history, rule evaluation, preview and undo. Use the monitor lock for shared state.
 - `api.py` serves JSON and server-sent events. Keep the root `_links`, rule `_actions`, validation, tests and README examples consistent when changing the API.
@@ -16,6 +17,7 @@ WriteWatch is a macOS menu bar utility for spotting sustained disk writes. It ru
 - Start with the API off. Only the local menu controls the listener. Keep it on IPv4 loopback, require authentication, rotate the credential on enable and close streams on disable. Keep credentials, process data and local databases out of source control and logs.
 - Treat observed app and process names as untrusted data. Keep file paths, command lines and browsing activity out of persisted history. Use synthetic samples and temporary homes for tests.
 - Preview rules without modifying live state. Validate bounds and the current revision on edits. Preserve per-app overrides and undo. Use the temporary test monitor for changes unless the user specifically requests live tuning.
+- Keep daily comparisons separate from rule alerts and cooldowns. Rebuild their baseline on startup and UTC day changes. Only register a login item in response to the user's menu action.
 
 ## Build and verify
 

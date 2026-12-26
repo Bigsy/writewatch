@@ -17,6 +17,26 @@ make launch
 
 Click the W-shaped waveform in the menu bar to view the six busiest apps over the last 30 minutes. Hover over one to see its busiest processes. The bell badge marks new alerts. Enable **Show Notification Banners** for macOS notifications.
 
+To start monitoring when you sign in, choose **Launch at Login** in the installed app. If macOS needs your approval, choose **Approve Launch at Login…** to open System Settings. Uncheck **Launch at Login** to stop automatic startup. WriteWatch never enables the REST API at login.
+
+### View write history
+
+Choose **Write History…** and select **7 days**, **30 days** or **12 months**. Click a bar or use the arrows to see the ten busiest apps and minutes sampled for that UTC day or calendar month.
+
+Click a writer to chart its totals and share of all writes. You can also search **All apps** for any app in retained history, or choose **View App History…** from a busy app’s submenu. Click the × beside the name to return to all apps.
+
+The chart includes completed minutes waiting for the next save. It refreshes when you open the window, choose an app or click refresh. The REST API can stay off.
+
+The average includes partially monitored periods, including the current one. Grey dots mark periods without samples, which are excluded from the average. Teal dots mean WriteWatch sampled the period and recorded zero writes for the selection.
+
+### Unusual writes today
+
+WriteWatch compares each app’s total so far today with its median daily writes over the previous 28 UTC days. A day qualifies if WriteWatch monitored at least 8 hours and saw the app write data. The comparison needs at least 7 qualifying days.
+
+After 60 sampled minutes today, WriteWatch flags an app if it has written **at least three times its median** and **at least 1 GB above that median**. For example, an app with an 8 GB median qualifies at 24 GB. WriteWatch uses observed totals without projecting the rest of the day.
+
+**Unusual Writes Today** lists up to five flagged apps in the menu, busiest first. Select one to see the comparison in its history. These flags reset at UTC midnight. They have no effect on sustained-write rules, notification banners, cooldowns or saved alerts.
+
 ### Development
 
 | Command | What it does |
@@ -42,7 +62,7 @@ WriteWatch uses the macOS per-process write counters for processes it can inspec
 | Daily totals | 365 days | Writes by app and minutes sampled |
 | Alerts | Latest 500 across all apps | App, time, bytes, window and active minutes |
 
-The menu shows the last 30 minutes and the five most recent alerts. Use the [local API](#compare-an-apps-write-history) for longer trends. For example, you can compare Firefox’s daily totals before and after an update, then look at hourly totals to see when the change started.
+The menu shows the last 30 minutes and the five most recent alerts. The [history window](#view-write-history) shows daily totals for up to 30 days and monthly totals for 12 calendar months. Use the [local API](#compare-an-apps-write-history) for a full year of daily totals or hourly detail.
 
 On upgrade, WriteWatch builds summaries from the minutes still in your local database. Older history that has already expired can’t be recovered. Hourly and daily summaries keep app names and omit helper names. Alert rules still use minute data.
 

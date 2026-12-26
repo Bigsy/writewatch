@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import UserNotifications
 
 struct Writer: Decodable {
@@ -12,20 +13,36 @@ struct Alert: Decodable {
     let bytes, time, activeMinutes, windowMinutes: Int
     var message: String { "\(app) wrote \(volume(bytes)) in the last \(windowMinutes) min." }
 }
-struct State: Decodable {
+struct UnusualWriter: Decodable {
+    let app: String
+    let bytes, medianBytes, baselineDays: Int
+}
+struct MonitorState: Decodable {
     let enabled, undo: Bool
     let count, minutes, total, overrides, revision: Int
     let top: [Writer]
     let alerts, recent: [Alert]
+    let unusual: [UnusualWriter]
     let rule: [String:Int]
     let error: String?
+    let history: HistorySnapshot?
+    let historyError: String?
 }
 
 func volume(_ n: Int) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .decimal)
 }
 
-final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@main
+final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = WriteWatch()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
     let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     // A template lets AppKit tint the waveform for the current menu bar.
     private let waveform: NSImage = {
@@ -50,7 +67,8 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let process = Process()
     let input = Pipe(), output = Pipe()
     let defaults = UserDefaults.standard
-    var state: State?
+    var state: MonitorState?
+    var historyWindow: HistoryWindow?
     var stopped = false
     var unseen = false
     var busy = false
@@ -71,6 +89,7 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
         process.terminationHandler = { [weak self] _ in
             DispatchQueue.main.async {
                 self?.stopped = true
+                self?.historyWindow?.model.error = "Monitor stopped. Quit and reopen WriteWatch."
                 self?.updateIcon()
             }
         }
@@ -89,7 +108,7 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
                           !chunk.isEmpty else { return false }
                     data.append(chunk)
                     while let end = data.firstIndex(of: 10) {
-                        if let snapshot = try? JSONDecoder().decode(State.self, from: data[..<end]) {
+                        if let snapshot = try? JSONDecoder().decode(MonitorState.self, from: data[..<end]) {
                             DispatchQueue.main.async { self?.received(snapshot) }
                         }
                         data.removeSubrange(...end)
@@ -101,8 +120,13 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    func received(_ next: State) {
+    func received(_ next: MonitorState) {
         state = next
+        if let history = next.history {
+            historyWindow?.model.snapshot = history
+        } else if let error = next.historyError {
+            historyWindow?.model.error = error
+        }
         busy = false
         if let last = next.error { error = last }
         if !next.alerts.isEmpty {
@@ -146,6 +170,13 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.sectionHeader(title:"WriteWatch"))
         defer {
             menu.addItem(.separator())
+            let status = SMAppService.mainApp.status
+            let login = row("Launch at Login", #selector(toggleLogin))
+            login.state = status == .enabled ? .on : .off
+            if status == .requiresApproval {
+                login.title = "Approve Launch at Login…"
+                login.state = .mixed
+            }
             row("Quit WriteWatch",#selector(quit)).keyEquivalent = "q"
         }
         if let error = error { row(String(error.prefix(70))) }
@@ -160,8 +191,24 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for app in s.top {
             let item = row("\(app.app)    \(volume(app.bytes))",symbol:"app")
             let details = NSMenu()
+            row("View App History…", #selector(showAppHistory(_:)), symbol:"chart.bar",
+                in:details).representedObject = app.app
+            details.addItem(.separator())
             for p in app.processes { row("\(p.name)    \(volume(p.bytes))",in:details) }
             item.submenu = details
+            item.isEnabled = true
+        }
+        row("Write History…", #selector(showHistory), symbol:"chart.bar")
+        if !s.unusual.isEmpty {
+            let list = NSMenu()
+            for writer in s.unusual {
+                let label = "\(writer.app)    \(volume(writer.bytes)) today · \(volume(writer.medianBytes)) median"
+                let entry = row(label, #selector(showAppHistory(_:)), in: list)
+                entry.representedObject = writer.app
+                entry.toolTip = "Daily median from \(writer.baselineDays) days. Click for app history."
+            }
+            let item = row("Unusual Writes Today", symbol:"arrow.up.right.circle.fill")
+            item.submenu = list
             item.isEnabled = true
         }
         menu.addItem(.separator())
@@ -194,6 +241,47 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuDidClose(_ sender: NSMenu) { unseen = false; updateIcon() }
 
+    @objc func showHistory() { openHistory(app: nil) }
+    @objc func showAppHistory(_ item: NSMenuItem) {
+        openHistory(app: item.representedObject as? String)
+    }
+
+    func openHistory(app: String?) {
+        if historyWindow == nil {
+            let window = HistoryWindow { [weak self] app in self?.refreshHistory(app: app) }
+            window.delegate = self
+            historyWindow = window
+        }
+        historyWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        refreshHistory(app: app)
+    }
+
+    func refreshHistory(app: String?) {
+        guard !stopped, process.isRunning else {
+            historyWindow?.model.error = "Monitor stopped. Quit and reopen WriteWatch."
+            return
+        }
+        historyWindow?.model.error = nil
+        // Keep even a name containing newlines inside one worker command.
+        if let app {
+            do {
+                let encoded = try JSONEncoder().encode(app)
+                send("history " + String(decoding: encoded, as: UTF8.self))
+            } catch {
+                historyWindow?.model.error = "Unable to request app history."
+                return
+            }
+        } else {
+            send("history")
+        }
+        if let error { historyWindow?.model.error = error }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        historyWindow = nil
+    }
+
     func send(_ command: String) {
         guard process.isRunning else { return }
         error = nil
@@ -216,6 +304,21 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
     }
+    @objc func toggleLogin() {
+        let service = SMAppService.mainApp
+        error = nil
+        do {
+            switch service.status {
+            case .enabled: try service.unregister()
+            case .requiresApproval: SMAppService.openSystemSettingsLoginItems()
+            default:
+                try service.register()
+                if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            }
+        } catch {
+            self.error = "Launch at Login failed. \(error.localizedDescription)"
+        }
+    }
     @objc func quit() { NSApp.terminate(nil) }
     func applicationWillTerminate(_ notification: Notification) {
         if process.isRunning {
@@ -225,9 +328,3 @@ final class WriteWatch: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 }
-
-let app = NSApplication.shared
-let delegate = WriteWatch()
-app.delegate = delegate
-app.setActivationPolicy(.accessory)
-app.run()

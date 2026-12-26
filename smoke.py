@@ -31,7 +31,17 @@ def test_service(home):
         initial = receive()
         assert initial['count'] > 0 and not initial['enabled'] and not header.exists()
         print('API off at launch.',initial['count'],'processes readable.')
-        assert not receive()['enabled']
+        assert 'history' not in initial
+        history = receive('history')
+        assert not history['enabled'] and not header.exists()
+        assert len(history['history']['days']) == 30
+        assert len(history['history']['months']) == 12
+        name = 'Test "Browser"\non\nquit'
+        focused = receive('history ' + json.dumps(name))
+        assert focused['history']['app'] == name
+        assert not focused['enabled'] and not header.exists()
+        periodic = receive()
+        assert not periodic['enabled'] and 'history' not in periodic
         assert receive('on')['enabled']
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         req = urllib.request.Request(f'http://127.0.0.1:{PORT}/')

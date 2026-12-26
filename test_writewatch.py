@@ -1,4 +1,5 @@
 import http.client
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import socket
@@ -8,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from api import API
-from monitor import DAY, HOUR, Monitor, MB
+from monitor import DAY, HOUR, Monitor, MB, typical_writes, unusual_writes
 
 
 class Tests(unittest.TestCase):
@@ -137,6 +138,105 @@ class Tests(unittest.TestCase):
                 dict(time=today, sampledMinutes=1, bytesByApp={'Test':5})])
             self.m.flush()
             self.assertEqual(self.request('/history?days=3'), days)
+
+    def test_daily_history_for_menu(self):
+        today = self.now // DAY * DAY
+        with patch('monitor.time.time', return_value=today + 120):
+            self.m.record(today - 30*DAY, {('Expired','Helper'):7})
+            self.m.record(today - 29*DAY, {('Old','Helper'):8})
+            self.m.record(today - 2*DAY, {})
+            self.m.flush()
+            self.m.record(today, {('Example','Main'):20, ('Example','Helper'):40})
+            self.m.record(today + 60, {(f'App {i}','Main'):i for i in range(1, 12)})
+            self.m.live[('Partial','Main')] = 999
+            saved = self.m.db.total_changes
+            snapshot = self.m.daily_history()
+            self.assertEqual(snapshot['time'], today + 120)
+            days = snapshot['days']
+            self.assertEqual([d['time'] for d in days], list(range(today-29*DAY, today+1, DAY)))
+            self.assertEqual(days[0]['bytes'], 8)
+            self.assertEqual(days[-3]['sampledMinutes'], 1)
+            self.assertEqual(days[-3]['bytes'], 0)
+            self.assertEqual(days[-2]['sampledMinutes'], 0)
+            self.assertEqual(days[-1]['sampledMinutes'], 2)
+            self.assertEqual(days[-1]['bytes'], 126)
+            self.assertEqual(len(days[-1]['writers']), 10)
+            self.assertEqual(days[-1]['writers'][0], dict(app='Example', bytes=60))
+            self.assertEqual(days[-1]['writers'][-1], dict(app='App 3', bytes=3))
+            self.assertEqual(len(self.m.pending), 2)
+            self.assertEqual(self.m.db.total_changes, saved)
+
+    def test_app_history_across_year_and_month_boundaries(self):
+        def start(year, month):
+            return int(datetime(year, month, 1, tzinfo=timezone.utc).timestamp())
+        january = start(2026, 1)
+        app = 'Test "App"\nquit'
+        with patch('monitor.time.time', return_value=january + 120):
+            self.m.record(start(2025, 2), {(app, 'Main'):9})
+            self.m.record(january - 60, {(app, 'Helper'):5})
+            self.m.flush()
+            self.m.record(january, {(app, 'Helper'):2, (app, 'Main'):1})
+            self.m.record(january + 60, {(str(i), 'Main'):10 for i in range(12)})
+            all_apps = self.m.daily_history()
+            self.assertNotIn(app, [w['app'] for w in all_apps['days'][-1]['writers']])
+            self.assertIn(app, all_apps['apps'])
+            result = self.m.daily_history(app)
+            self.assertEqual(result['app'], app)
+            self.assertEqual([d['bytes'] for d in result['days'][-2:]], [5, 3])
+            months = result['months']
+            self.assertEqual(len(months), 12)
+            self.assertEqual(months[0]['time'], start(2025, 2))
+            self.assertEqual([m['bytes'] for m in months], [9] + [0]*9 + [5, 3])
+            self.assertEqual(months[1]['sampledMinutes'], 0)
+            self.assertEqual(months[-1]['sampledMinutes'], 2)
+            self.assertEqual(months[-1]['allBytes'], 123)
+            self.assertEqual(months[-1]['writers'], [])
+            self.assertEqual(len(self.m.pending), 2)
+
+    def test_typical_coverage_and_anomaly_bounds(self):
+        today = 100 * DAY
+        def row(age, value, minutes=480):
+            return dict(time=today - age*DAY, sampledMinutes=minutes,
+                        bytesByApp={'Test':value, 'Idle':0})
+        rows = [row(i, i*MB) for i in range(1, 7)]
+        rows.extend([row(0, 10*MB), row(29, 10*MB), row(7, 10*MB, 479)])
+        self.assertEqual(typical_writes(rows, today), {})
+        rows.append(row(28, 9000*MB))
+        self.assertEqual(typical_writes(rows, today), {'Test':dict(medianBytes=4*MB, baselineDays=7)})
+        self.assertFalse(unusual_writes(5000*MB, 1440, None))
+        self.assertFalse(unusual_writes(2999*MB, 60, dict(medianBytes=1000*MB)))
+        self.assertFalse(unusual_writes(1004*MB-1, 60, dict(medianBytes=4*MB)))
+        self.assertTrue(unusual_writes(1004*MB, 60, dict(medianBytes=4*MB)))
+
+    def test_unusual_writes_restart_and_midnight(self):
+        today = self.now // DAY * DAY
+        with patch('monitor.time.time', return_value=today + HOUR):
+            with self.m.db:
+                for i in range(1, 8):
+                    self.m.db.execute('INSERT INTO summaries VALUES (?,?,?,?)',
+                        (DAY, today-i*DAY, 500, json.dumps({'Test':1000*MB})))
+            monitor = Monitor(self.folder)
+            self.addCleanup(monitor.db.close)
+            monitor.record(today, {('Test','Worker'):3000*MB})
+            for i in range(1, 59):
+                monitor.record(today + i*60, {})
+            self.assertEqual(monitor.unusual(), [])
+            monitor.record(today + 59*60, {})
+            flags = monitor.unusual()
+            self.assertEqual(flags,[dict(app='Test',bytes=3000*MB,medianBytes=1000*MB,baselineDays=7)])
+            self.assertTrue(monitor.daily_history('Test')['unusual'])
+            self.assertFalse(monitor.alerts)
+            self.assertEqual(monitor.revision, 0)
+            monitor.db.close()
+            restored = Monitor(self.folder)
+            self.addCleanup(restored.db.close)
+            self.assertEqual(restored.unusual(), flags)
+        with patch('monitor.time.time', return_value=today + DAY):
+            self.assertEqual(restored.unusual(), [])
+            restored.record(today + DAY, {('Test','Worker'):123})
+            self.assertEqual(restored.today_totals['Test'], 123)
+            self.assertEqual(restored.today_minutes, 1)
+            self.assertFalse(restored.daily_history('Test')['unusual'])
 
     def test_history_upgrade_and_restart(self):
         # Seed only the old minutes table, including the last partial day before a long gap.

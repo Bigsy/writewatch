@@ -1,9 +1,11 @@
 """One in-memory writer, shared by the menu and localhost API."""
 import collections
+from datetime import datetime, timezone
 import itertools
 import json
 import queue
 import sqlite3
+import statistics
 import threading
 import time
 
@@ -22,6 +24,26 @@ HOUR, DAY = 3600, 86400
 # Width in seconds and number of UTC periods, including the current one.
 HISTORY = {'hours': (HOUR, 30 * 24), 'days': (DAY, 365)}
 ALERT_LIMIT = 500
+BASELINE_DAYS = 28
+
+
+def typical_writes(rows, today):
+    """Use observed active days only. Missing data and unused apps are not zeroes."""
+    values = collections.defaultdict(list)
+    for row in rows:
+        if today - BASELINE_DAYS * DAY <= row['time'] < today and row['sampledMinutes'] >= 480:
+            for app, size in row['bytesByApp'].items():
+                if size > 0:
+                    values[app].append(size)
+    return {app: dict(medianBytes=int(statistics.median(sizes)), baselineDays=len(sizes))
+            for app, sizes in values.items() if len(sizes) >= 7}
+
+
+def unusual_writes(size, minutes, typical):
+    if not typical or minutes < 60:
+        return False
+    median = typical['medianBytes']
+    return size >= 3 * median and size - median >= 1000 * MB
 
 
 def app_totals(changes):
@@ -115,6 +137,7 @@ class Monitor:
         with self.db:
             self._archive(now)
         self.samples = list(self._minutes(now-DAY+1, now+1))
+        self._start_day(now)
         for raw, in self.db.execute('SELECT data FROM alerts ORDER BY id'):
             item = json.loads(raw)
             self.last[item['app']] = item['time']
@@ -180,15 +203,74 @@ class Monitor:
             source = self._minute_totals(start, end, self.pending)
         yield from rollup(source, width)
 
-    def history(self, unit, count, app):
+    def history(self, unit, count, app, now=None):
         width, _ = HISTORY[unit]
-        end = (int(time.time()) // width + 1) * width
+        end = ((int(time.time()) if now is None else now) // width + 1) * width
         items = []
         for t, sampled, totals in self._periods(width, end - count * width, end):
             if app is not None:
                 totals = {app: totals[app]} if app in totals else {}
             items.append(dict(time=t, sampledMinutes=sampled, bytesByApp=totals))
         return items
+
+    def _start_day(self, now):
+        # Rebuild from completed minutes (including unsaved ones) just once per UTC day.
+        self.today = now // DAY * DAY
+        rows = self.history('days', BASELINE_DAYS + 1, None, now)
+        self.typical = typical_writes(rows, self.today)
+        current = rows[-1] if rows and rows[-1]['time'] == self.today else {}
+        self.today_totals = collections.Counter(current.get('bytesByApp', {}))
+        self.today_minutes = current.get('sampledMinutes', 0)
+        self._unusual = None
+
+    def unusual(self):
+        if int(time.time()) // DAY * DAY != self.today:
+            return []
+        if self._unusual is None:
+            flags = [dict(app=app, bytes=size, **self.typical[app])
+                     for app, size in self.today_totals.items()
+                     if unusual_writes(size, self.today_minutes, self.typical.get(app))]
+            self._unusual = sorted(flags, key=lambda flag: -flag['bytes'])[:5]
+        return self._unusual
+
+    def daily_history(self, app=None):
+        """Build the selectable chart from all apps, before trimming the writer lists."""
+        now = int(time.time())
+        today = now // DAY * DAY
+        rows = self.history('days', HISTORY['days'][1], None, now)
+        by_day = {row['time']: row for row in rows}
+        apps = set()
+        monthly = collections.defaultdict(collections.Counter)
+        minutes = collections.Counter()
+        for row in rows:
+            totals = row['bytesByApp']
+            apps.update(totals)
+            date = datetime.fromtimestamp(row['time'], timezone.utc)
+            month = date.year * 12 + date.month - 1
+            monthly[month].update(totals)
+            minutes[month] += row['sampledMinutes']
+
+        def period(t, sampled, totals):
+            total = sum(totals.values())
+            top = collections.Counter(totals).most_common(10) if app is None else []
+            return dict(time=t, sampledMinutes=sampled, allBytes=total,
+                        bytes=total if app is None else totals.get(app, 0),
+                        writers=[dict(app=a, bytes=b) for a, b in top])
+
+        days = []
+        for t in range(today - 29 * DAY, today + DAY, DAY):
+            row = by_day.get(t, {})
+            days.append(period(t, row.get('sampledMinutes', 0), row.get('bytesByApp', {})))
+        months = []
+        date = datetime.fromtimestamp(today, timezone.utc)
+        current = date.year * 12 + date.month - 1
+        for month in range(current - 11, current + 1):
+            year, index = divmod(month, 12)
+            start = int(datetime(year, index + 1, 1, tzinfo=timezone.utc).timestamp())
+            months.append(period(start, minutes[month], monthly[month]))
+        typical = typical_writes(rows, today).get(app) if app is not None else None
+        return dict(time=now, days=days, months=months, app=app, apps=sorted(apps, key=str.casefold),
+                    typical=typical, unusual=unusual_writes(days[-1]['bytes'], days[-1]['sampledMinutes'], typical))
 
     def flush(self):
         if not self.pending:
@@ -204,6 +286,12 @@ class Monitor:
             self.samples.append((when, changes))
             self.live = collections.Counter()
             self.pending.append((when,json.dumps([[a,p,b] for (a,p),b in changes.items()])))
+            if when // DAY * DAY != self.today:
+                self._start_day(when)
+            else:
+                self.today_minutes += 1
+                self.today_totals.update(app_totals(changes))
+                self._unusual = None
             alerts = detect(self.samples, self.rules, self.last)
             if len(self.pending) >= 5 or alerts:
                 self.flush()
